@@ -32,7 +32,7 @@ export const CONFIG = {
     // A message counts as "short" when it has fewer words than this.
     shortMessageWords: 15,
     // Minutes to wait before showing the short-message tip again. 0 = every time.
-    shortMessageTipCooldownMinutes: 0,
+    shortMessageTipCooldownMinutes: 30,
   },
 
   // ── 2. Fresh-session nudge ──────────────────────────────────────────────
@@ -49,9 +49,10 @@ export const CONFIG = {
     defaultModel: 'sonnet',
     // Only step in when the main conversation runs on a model matching this.
     onlyWhenParentMatches: /opus|fable|mythos/i,
-    // Agent types whose own definition already picks a cheaper model (Claude
-    // Code docs: claude-code-guide uses Haiku, statusline-setup uses Sonnet).
-    // Add the name of any of your own agents that sets `model:` in its file.
+    // Built-in agent types that already pick a cheaper model (Claude Code
+    // docs: claude-code-guide uses Haiku, statusline-setup uses Sonnet).
+    // Your own agents that set `model:` in their file don't need listing:
+    // the mod reads the file.
     skipAgentTypes: ['claude-code-guide', 'statusline-setup'] as string[],
   },
 
@@ -76,8 +77,11 @@ export const CONFIG = {
 
   // ── 6. Cost-per-task receipt ────────────────────────────────────────────
   cost: {
-    // Which cache-write price to use: '5m' (Claude Code's usual) or '1h'.
-    cacheWriteTtl: '5m' as '5m' | '1h',
+    // Which cache-write price the "what would re-sending the context cost"
+    // estimates use (idle reminder, /cheap): '1h' for the main conversation on
+    // a subscription, '5m' if yours is cached for 5 minutes (some API-key setups).
+    // Receipts don't need this: they use what each response reports.
+    recacheTtl: '1h' as '5m' | '1h',
     // Hide the receipt for prompts that cost less than this (USD). 0 = always show.
     hideBelowUsd: 0,
   },
@@ -85,8 +89,9 @@ export const CONFIG = {
   // ── 7. Idle session reminder ────────────────────────────────────────────
   idle: {
     // Minutes since Claude's last response before a new message gets the reminder.
-    // The prompt cache usually lasts 5 minutes (an hour on some plans).
-    idleMinutes: 10,
+    // The main conversation's prompt cache lasts about an hour. If yours is cached
+    // for 5 minutes (some API-key setups), 10 is a good value.
+    idleMinutes: 60,
     // Only remind when the context holds more than this many tokens (at or under it: never).
     minContextTokens: 150_000,
     // After you dismiss the reminder, sending again within this many minutes goes straight through.

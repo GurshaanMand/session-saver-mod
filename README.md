@@ -6,13 +6,13 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) that 
 |---|---|---|
 | 1 | **Model router** | `/cheap` and `/smart` commands, and a dim tip when a short message goes to Opus |
 | 2 | **Fresh-session nudge** | A yellow notice at 60% context and a red one at 85%, each shown once |
-| 3 | **Subagent model default** | Subagents that don't pick a model run on Sonnet, with a dim line saying so |
-| 4 | **Big-file warning** | A question before Claude reads a huge file or searches a huge folder |
+| 3 | **Subagent model default** | Subagents that have no model of their own run on Sonnet, with a dim line saying so |
+| 4 | **Big-file warning** (off by default) | A question before Claude reads a huge file or searches a huge folder |
 | 5 | **Repeat-read detector** | A dim line when the same unchanged file is read 3+ times |
 | 6 | **Cost-per-task receipt** | A one-line token and cost estimate after every answer |
 | 7 | **Idle session reminder** | A question before a big context is re-sent after a long break |
 
-Tested with Claude Code **2.1.295**. The mods API is new and can change between releases. If something stops working after `claude update`, see [Troubleshooting](#troubleshooting).
+Tested with Claude Code **2.1.328**. The mods API is new and can change between releases. If something stops working after `claude update`, see [Troubleshooting](#troubleshooting).
 
 ---
 
@@ -128,7 +128,7 @@ All settings live in one file: [`hooks/config.ts`](hooks/config.ts). Each featur
 
 **What it does.** `/cheap` sends the main conversation's requests to a cheaper model: Haiku by default, or `/cheap sonnet`. `/smart` switches back. When `/cheap` is on, a status line entry says `cheap mode: Haiku 5.5 · /smart to undo`.
 
-When you send a short, simple message (under 15 words, no attached files or `@file` mentions, no code) while on Opus, a dim tip appears: `Short message on Opus. /cheap to switch.`
+When you send a short, simple message (under 15 words, no attached files or `@file` mentions, no code) while on Opus, a dim tip appears, at most every 30 minutes: `Short message on Opus. /cheap to switch.`
 
 **What you'll see.**
 
@@ -143,7 +143,7 @@ If the context is big, `/cheap` also tells you that the first request on the new
 
 **Important limitation.** The mods API can't change the session's model setting, the one `/model` changes. So `/cheap` works differently: before every request, the mod sends it to the cheaper model instead. Claude really answers on Haiku/Sonnet, and the receipt shows it, but **`/model` and the status line's model name still show your original model.** The `cheap mode` status entry is how you know it's on. `/cheap` only applies to the current session.
 
-**Settings** (`router` in `config.ts`): `defaultCheapModel`, the exact `models` IDs (change these if you use Bedrock, Vertex or a gateway), `shortMessageWords` (15), `shortMessageTipCooldownMinutes` (0 = every time).
+**Settings** (`router` in `config.ts`): `defaultCheapModel`, the exact `models` IDs (change these if you use Bedrock, Vertex or a gateway), `shortMessageWords` (15), `shortMessageTipCooldownMinutes` (30; 0 = every time).
 
 ### Feature 2: Fresh-session nudge
 
@@ -168,13 +168,17 @@ Where nothing draws above the prompt (`claude -p`, the VS Code chat panel), the 
 Subagent 'Find logger config' running on Sonnet (session default is Opus 5.5).
 ```
 
-It leaves the subagent alone when Claude passed a model for it, when it's a fork (forks always share the parent's model), when its type is in `skipAgentTypes`, or when your main model isn't Opus or Fable. With `/cheap` on, subagents follow the cheap model instead.
+It leaves the subagent alone when Claude passed a model for it, when it's a fork (forks always share the parent's model), when it's resumed, when its type is in `skipAgentTypes`, or when your main model isn't Opus or Fable. With `/cheap` on, subagents follow the cheap model instead.
 
-**Settings** (`subagent`): `defaultModel` (`'sonnet'`), `onlyWhenParentMatches`, and `skipAgentTypes`. Add any of your own agents whose definition file sets `model:` to `skipAgentTypes`: the mod can't see an agent's definition, so without that it would replace the definition's model with Sonnet.
+**Agents with a model in their own file keep it.** The mod reads your agent definitions (`.claude/agents` in the project and the folders above it, then your own `~/.claude/agents`, or `$CLAUDE_CONFIG_DIR/agents`). If the agent's file has a `model:` line, whatever it says (`inherit` included), the mod leaves it alone, with or without `/cheap`. Agents that come from a plugin are left alone too. If a definition can't be read, the agent starts as if the mod weren't there.
+
+**Settings** (`subagent`): `defaultModel` (`'sonnet'`), `onlyWhenParentMatches`, and `skipAgentTypes` (built-in agents that already pick a cheaper model; add any other type you want left alone).
 
 > Claude Code also has a built-in setting for this, `CLAUDE_CODE_SUBAGENT_MODEL` ([docs](https://code.claude.com/docs/en/sub-agents)). Use one or the other.
 
 ### Feature 4: Big-file warning
+
+**Off by default.** Set `features.bigFileWarning` to `true` in `config.ts` to use it.
 
 **What it does.** Before Claude reads a file over **200 KB**, or runs Glob/Grep over a folder holding more than **5,000 files**, you get a question with the size and a rough token estimate (size ÷ 4):
 
@@ -187,7 +191,7 @@ Claude wants to read a big file: /Users/you/app/data.json is 1.8 MB, roughly 472
 - **Read it**: the read goes ahead, and that path isn't asked about again this session.
 - **Skip it** (or Esc): the read is refused, and Claude is told to find the part it needs with Grep and read only those lines.
 
-A read of part of a file (Claude passes `offset`/`limit`) is never asked about. In `claude -p`, where nobody can answer, it logs a line and lets the read go.
+A read of part of a file (Claude passes `offset`/`limit`), an image or a PDF is never asked about. In `claude -p`, where nobody can answer, it logs a line and lets the read go.
 
 **Settings** (`bigFile`): `maxFileKB` (200), `maxDirEntries` (5000), `ignoreDirs` (folders not counted, like `node_modules` and `.git`), `bytesPerToken` (4).
 
@@ -199,7 +203,7 @@ A read of part of a file (Claude passes `offset`/`limit`) is never asked about. 
 /Users/you/app/src/server.ts has been read 3 times and hasn't changed since the last read.
 ```
 
-A file that changed (different size or modified time) starts again from 1, because re-reading it is useful. Reads of different parts of a file (`offset`/`limit`) are counted separately.
+A file that changed (different size or modified time) starts again from 1, because re-reading it is useful. Reads of different parts of a file (`offset`/`limit`) are counted separately, and so are reads by different subagents.
 
 **Settings** (`repeatRead`): `threshold` (3).
 
@@ -214,21 +218,21 @@ receipt (estimate) · Opus 5.5 + Sonnet 5.5 · in 6 <$0.001 · out 142 $0.003 ·
 - `in`: uncached input tokens
 - `out`: output tokens (thinking included)
 - `cache read`: input read from the prompt cache (cheap)
-- `cache write`: input written to the prompt cache (a bit more than normal input)
+- `cache write`: input written to the prompt cache (a bit more than normal input), priced by how long each write lasts (5 minutes or 1 hour), as the response reports it
 
-**It's an estimate.** It uses Anthropic's list API prices, copied on 2026-10-08 from the [official pricing page](https://platform.claude.com/docs/en/about-claude/pricing) into **[`hooks/pricing.ts`](hooks/pricing.ts)**, one row per model. If prices change, edit that table. On a Pro/Max subscription you don't pay per token, so read the number as "what this would cost on the API". Bedrock, Vertex and regional endpoints have their own prices. A model missing from the table is named in the receipt (`no price for ...`).
+**It's an estimate.** It uses Anthropic's list API prices, copied on 2026-12-01 from the [official pricing page](https://platform.claude.com/docs/en/about-claude/pricing) into **[`hooks/pricing.ts`](hooks/pricing.ts)**, one row per model. If prices change, edit that table. On a Pro/Max subscription you don't pay per token, so read the number as "what this would cost on the API". Bedrock, Vertex and regional endpoints have their own prices. A model missing from the table is named in the receipt (`no price for ...`).
 
 A subagent still running in the background when Claude answers is counted in the next receipt.
 
-**Settings** (`cost`): `cacheWriteTtl` (`'5m'`, or `'1h'` if your setup uses one-hour caching), `hideBelowUsd` (0 = always show).
+**Settings** (`cost`): `hideBelowUsd` (0 = always show), and `recacheTtl` (`'1h'`, or `'5m'`), the cache-write price used by the re-send estimates in `/cheap` and the idle reminder. Receipts don't use it.
 
 ### Feature 7: Idle session reminder
 
-**What it does.** The prompt cache is what makes re-sending a long conversation cheap, and it expires after a few idle minutes. If more than **10 minutes** have passed since Claude's last response and the context is over **100K tokens**, your next message is held while you're asked:
+**What it does.** The prompt cache is what makes re-sending a long conversation cheap, and the main conversation's lasts about an hour. If **60 minutes** have passed since Claude's last response and the context is over **150K tokens**, your next message is held while you're asked:
 
 ```text
-Idle for 14 min with 152K tokens of context. The prompt cache has likely expired, so this
-message re-sends the full context at full price (about $0.760). What now?
+Idle for 75 min with 152K tokens of context. The prompt cache has likely expired, so this
+message re-sends the full context at full price (about $1.22). What now?
   1. Continue
   2. Compact first
   3. Start fresh
@@ -239,7 +243,9 @@ message re-sends the full context at full price (about $0.760). What now?
 - **Start fresh**: your message goes back into the prompt box. Type `/clear`, then send it.
 - **Esc**: your message is held, and sending it again (within 5 minutes) goes straight through.
 
-**Settings** (`idle`): `idleMinutes` (10), `minContextTokens` (100,000), `resendGraceMinutes` (5).
+If the prompt box can't take your message back, the notice repeats its text so you can copy it. A message with attachments, or one sent from the phone or web, is never held, because the prompt box couldn't give it back: you get the reminder as a dim line. Slash commands are left alone.
+
+**Settings** (`idle`): `idleMinutes` (60; if your conversation is cached for 5 minutes, as in some API-key setups, 10 is a good value, with `cost.recacheTtl` set to `'5m'`), `minContextTokens` (150,000), `resendGraceMinutes` (5).
 
 ---
 
@@ -290,7 +296,7 @@ If both mods ever route models or set a subagent's model, keep only one doing it
 
 **`/model` still says Opus after `/cheap`.** That's expected. See the model router's [limitation](#feature-1-model-router-cheap-smart-short-message-tip). The `cheap mode` status entry and the receipt show which model actually answered.
 
-**The receipt's cost looks wrong.** Check `hooks/pricing.ts` against the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing). If your setup uses one-hour caching, set `cost.cacheWriteTtl` to `'1h'`. Subscription plans aren't billed per token.
+**The receipt's cost looks wrong.** Check `hooks/pricing.ts` against the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing). Fast mode requests are shown at the normal price (see [Limitations](#limitations)). Subscription plans aren't billed per token.
 
 **A setting I changed does nothing.** An installed copy doesn't see edits to your clone. See [The features, one by one](#7-the-features-one-by-one).
 
@@ -300,8 +306,8 @@ If both mods ever route models or set a subagent's model, keep only one doing it
 
 - **The model router doesn't change the session's model setting.** The mods API can't, so the mod reroutes each request instead. `/model` and the status line keep showing your original model. `/cheap` lasts for the session only.
 - **Switching models re-sends the context once without cache help** (the cache belongs to one model). With a very big context, that can cost more than it saves. `/cheap` tells you the cost when the context is over 20K tokens.
-- **Subagents with a model set in their definition file** get Sonnet too, unless you list their type in `subagent.skipAgentTypes`, because a mod can't read an agent's definition. Built-in `claude-code-guide` and `statusline-setup` are already listed.
-- **Costs are estimates** from list API prices, and the token estimate for big files is a rough size ÷ 4.
+- **Agents defined outside your agent folders** (`--agents`, the SDK, organization-managed agents) aren't found by the mod's lookup, so one of those may get Sonnet despite its own model. List its type in `subagent.skipAgentTypes`.
+- **Costs are estimates** from list API prices. Fast mode costs more, but a response doesn't say it ran in fast mode, so the receipt shows the normal price. The token estimate for big files is a rough size ÷ 4.
 - **The big-folder count** walks the folder (up to 2,000 subfolders) skipping `ignoreDirs`. Grep also skips what your `.gitignore` lists, so it may search fewer files than counted.
 - **Read counts and big-read approvals reset** when the mod hot-reloads.
 - **Where nothing can draw** (`claude -p`, the VS Code chat panel, cloud sessions), the colored notices become dim transcript lines and the questions are skipped: the big-file and idle checks log a line and let the request go.
@@ -320,6 +326,8 @@ hooks/
   pricing.ts           ← the price table
   state.ts             starting values for what the mod remembers ($.state)
   lib/format.ts        small helpers (token counts, dollars, model names)
+  lib/paths.ts         absolute paths
+  lib/agent-definition.ts  finds an agent's file and its `model:` line
   features/
     model-router.ts    1. /cheap, /smart, short-message tip
     context-nudge.tsx  2. 60% / 85% notices (draws the band above the prompt)

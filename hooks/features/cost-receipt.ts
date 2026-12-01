@@ -4,7 +4,8 @@
 // When Claude finishes answering a prompt, a dim line sums up what that
 // prompt used: every request the main conversation made AND every request
 // its subagents made, split into the four kinds of token the API bills
-// separately, each priced from the table in ../pricing.ts:
+// separately, each priced from the table in ../pricing.ts (cache writes by
+// how long each one lasts, as the response reports it):
 //
 //   receipt (estimate) · Opus 5.5 + Sonnet 5.5 · in 2.1K $0.008 · out 1.4K $0.028 · cache read 48K $0.010 · cache write 6.2K $0.031 · total ≈ $0.077
 //
@@ -19,9 +20,8 @@ import type { On } from 'claude-code'
 
 import { CONFIG } from '../config.ts'
 import { formatTokens, formatUsd, shortModelName } from '../lib/format.ts'
-import { priceFor, type Usage } from '../pricing.ts'
+import { costByKind, type Kind, type Usage } from '../pricing.ts'
 
-type Kind = 'input' | 'output' | 'cacheRead' | 'cacheWrite'
 const KINDS: Kind[] = ['input', 'output', 'cacheRead', 'cacheWrite']
 const LABELS: Record<Kind, string> = { input: 'in', output: 'out', cacheRead: 'cache read', cacheWrite: 'cache write' }
 
@@ -43,19 +43,11 @@ export class Tally {
       cacheRead: usage.cache_read_input_tokens,
       cacheWrite: usage.cache_creation_input_tokens,
     }
-    const price = priceFor(model, usage)
-    if (!price && !this.unpriced.includes(model)) this.unpriced.push(model)
-    const perMillion: Record<Kind, number> = price
-      ? {
-          input: price.input,
-          output: price.output,
-          cacheRead: price.cacheRead,
-          cacheWrite: CONFIG.cost.cacheWriteTtl === '1h' ? price.cacheWrite1h : price.cacheWrite5m,
-        }
-      : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    const usd = costByKind(model, usage)
+    if (!usd && !this.unpriced.includes(model)) this.unpriced.push(model)
     for (const kind of KINDS) {
       this.tokens[kind] += counts[kind]
-      this.usd[kind] += (counts[kind] * perMillion[kind]) / 1_000_000
+      this.usd[kind] += usd?.[kind] ?? 0
     }
   }
 

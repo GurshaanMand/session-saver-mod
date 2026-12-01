@@ -2,7 +2,7 @@
 // PRICE TABLE  (USD per 1 million tokens)
 //
 // Source: Anthropic API pricing, https://platform.claude.com/docs/en/about-claude/pricing
-// Copied: 2026-10-08. Prices change: if a receipt looks wrong, check that page
+// Copied: 2026-12-01. Prices change: if a receipt looks wrong, check that page
 // and edit the numbers below. Everything the mod prints from this table is an
 // ESTIMATE of list API prices. A Pro/Max subscription is billed differently,
 // and Bedrock / Vertex / regional endpoints have their own prices.
@@ -39,6 +39,8 @@ export type PriceRow = {
 
 export const PRICES: PriceRow[] = [
   // label                match                                 input  5m write  1h write  cache read  output
+  // (?!\d) keeps a dated "fable-5-2026..." out of the 5.2 row.
+  { label: 'Fable 5.2',   match: /(fable|mythos)-5-2(?!\d)/, price: p(8, 10,     16,       0.2,        40) },
   { label: 'Fable 5.1',   match: /fable-5-1|mythos-5-1/,  price: p(10,    12.5,     20,       0.25,       50) },
   { label: 'Fable 5',     match: /fable-5|mythos-5/,      price: p(10,    12.5,     20,       1,          50) },
   { label: 'Opus 5.5',    match: /opus-5-5/,              price: p(4,     5,        8,        0.2,        20) },
@@ -67,13 +69,19 @@ function p(input: number, cacheWrite5m: number, cacheWrite1h: number, cacheRead:
 // Helpers that use the table. Nothing below needs editing when prices change.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// The four token counts every API response reports.
+// The token counts every API response reports. Some responses also split the
+// cache writes by how long they last; tokens in neither part are 5-minute writes.
 export type Usage = {
   input_tokens: number
   output_tokens: number
   cache_read_input_tokens: number
   cache_creation_input_tokens: number
+  ephemeral_5m_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
 }
+
+// The kinds of token billed separately.
+export type Kind = 'input' | 'output' | 'cacheRead' | 'cacheWrite'
 
 // Finds the price row for a model ID, or undefined for a model not in the table.
 export function findPriceRow(model: string): PriceRow | undefined {
@@ -92,23 +100,35 @@ export function priceFor(model: string, usage?: Usage): Price | undefined {
   return row.price
 }
 
-// What one request cost, in USD, each kind of token priced separately.
-// Returns undefined when the model has no row in the table.
-export function costOf(model: string, usage: Usage, ttl: '5m' | '1h'): number | undefined {
+// What one request cost, in USD, for each kind of token. Returns undefined
+// when the model has no row in the table.
+export function costByKind(model: string, usage: Usage): Record<Kind, number> | undefined {
   const price = priceFor(model, usage)
   if (!price) return undefined
-  const write = ttl === '1h' ? price.cacheWrite1h : price.cacheWrite5m
-  return (
-    (usage.input_tokens * price.input +
-      usage.output_tokens * price.output +
-      usage.cache_read_input_tokens * price.cacheRead +
-      usage.cache_creation_input_tokens * write) /
-    1_000_000
-  )
+  const write1h = usage.ephemeral_1h_input_tokens ?? 0
+  const write5m = usage.cache_creation_input_tokens - write1h
+  return {
+    input: (usage.input_tokens * price.input) / 1_000_000,
+    output: (usage.output_tokens * price.output) / 1_000_000,
+    cacheRead: (usage.cache_read_input_tokens * price.cacheRead) / 1_000_000,
+    cacheWrite: (write5m * price.cacheWrite5m + write1h * price.cacheWrite1h) / 1_000_000,
+  }
+}
+
+// What one request cost in all, in USD.
+export function costOf(model: string, usage: Usage): number | undefined {
+  const usd = costByKind(model, usage)
+  return usd && usd.input + usd.output + usd.cacheRead + usd.cacheWrite
 }
 
 // What it costs to send `tokens` of context to `model` with no cache help:
 // the context is written to the cache again at the cache-write price.
 export function recacheCost(model: string, tokens: number, ttl: '5m' | '1h'): number | undefined {
-  return costOf(model, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: tokens }, ttl)
+  return costOf(model, {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: tokens,
+    ephemeral_1h_input_tokens: ttl === '1h' ? tokens : 0,
+  })
 }

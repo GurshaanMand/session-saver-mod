@@ -1,7 +1,12 @@
 // Feature 2: the 60% / 85% context notices, each shown once.
-import { expect, test } from 'claude-code/testing'
+import { expect } from 'claude-code/testing'
 
-import { fakeSession } from './stubs.ts'
+import { CONFIG } from '../hooks/config.ts'
+import { fakeSession, featureTest } from './stubs.ts'
+
+const nudgeTest = featureTest('contextNudge')
+const WARN = CONFIG.context.warnPercent
+const DANGER = CONFIG.context.dangerPercent
 
 const BAND = { plugin: 'session-saver-mod', component: 'AbovePrompt' } as const
 const BAND_PROPS = { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 80 } as any
@@ -31,52 +36,52 @@ async function bandText($: any, surface: 'terminal' | 'desktop'): Promise<string
   return text
 }
 
-test('nothing below 60%', async ($, on) => {
+nudgeTest('nothing below the first threshold', async ($, on) => {
   fakeSession(on)
   on('session.measure', ($, e) => ({ changed: e.changed }))
   engineDrawsNothing(on)
-  await measure($, 40)
+  await measure($, WARN - 1)
   expect(await bandText($, 'terminal')).toBeUndefined()
 })
 
-test('yellow at 60%, once; red at 85%, once', async ($, on) => {
+nudgeTest('yellow at the first threshold, once; red at the second, once', async ($, on) => {
   fakeSession(on)
   on('session.measure', ($, e) => ({ changed: e.changed }))
   engineDrawsNothing(on)
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    await measure($, 62)
+    await measure($, WARN)
     const ui = await $.ui.mount({ ...BAND, surface, props: BAND_PROPS })
     const yellow = await ui.find({ type: 'Text' })
-    expect(yellow?.text).toContain('Context 62% full. Run /compact')
+    expect(yellow?.text).toContain(`Context ${WARN}% full. Run /compact`)
     expect(yellow?.props.color).toBe('warning')
 
-    // Dismissed, then measured again above 60%: it does not come back.
+    // Dismissed, then measured again above the threshold: it does not come back.
     await ui.press({ key: 'dismiss-context-notice' })
     await ui.unmount()
-    await measure($, 70)
+    await measure($, DANGER - 1)
     expect(await bandText($, surface)).toBeUndefined()
 
-    // Past 85%: the red notice.
-    await measure($, 88)
+    // Past the second: the red notice.
+    await measure($, DANGER)
     const red = await $.ui.mount({ ...BAND, surface, props: BAND_PROPS })
     const redText = await red.find({ type: 'Text' })
-    expect(redText?.text).toContain('Context 88% full. Ask Claude for a short summary')
+    expect(redText?.text).toContain(`Context ${DANGER}% full. Ask Claude for a short summary`)
     expect(redText?.props.color).toBe('error')
     await red.press({ key: 'dismiss-context-notice' })
     await red.unmount()
-    await measure($, 95)
+    await measure($, DANGER + 1)
     expect(await bandText($, surface)).toBeUndefined()
 
     // After /compact the context drops: both notices are armed again.
-    await measure($, 20)
+    await measure($, WARN - 20)
   }
 })
 
-test('jumping straight past 85% shows only the red notice', async ($, on) => {
+nudgeTest('jumping straight past the second threshold shows only the red notice', async ($, on) => {
   fakeSession(on)
   on('session.measure', ($, e) => ({ changed: e.changed }))
   engineDrawsNothing(on)
-  await measure($, 90)
-  expect(await bandText($, 'terminal')).toContain('Context 90% full. Ask Claude')
+  await measure($, DANGER + 2)
+  expect(await bandText($, 'terminal')).toContain(`Context ${DANGER + 2}% full. Ask Claude`)
 })

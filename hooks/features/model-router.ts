@@ -70,7 +70,7 @@ export function registerModelRouter(on: On) {
     const tokens = (await $.session.usage()).context.tokens ?? 0
     let note = ''
     if (tokens > MENTION_RECACHE_ABOVE_TOKENS) {
-      const usd = recacheCost(target, tokens, CONFIG.cost.cacheWriteTtl)
+      const usd = recacheCost(target, tokens, CONFIG.cost.recacheTtl)
       note =
         ` Heads-up: the first ${shortModelName(target)} request re-sends the ${formatTokens(tokens)}-token context` +
         ` without cache help` + (usd === undefined ? '.' : ` (about ${formatUsd(usd)}).`)
@@ -125,7 +125,8 @@ export function registerModelRouter(on: On) {
     if (!isOpus(model)) return result
 
     const now = await $.clock.now()
-    if (now - router.lastTipAt < CONFIG.router.shortMessageTipCooldownMinutes * 60_000) return result
+    const hasShown = router.lastTipAt !== 0
+    if (hasShown && now - router.lastTipAt < CONFIG.router.shortMessageTipCooldownMinutes * 60_000) return result
     await update($, routerAtom, r => ({ ...r, lastTipAt: now }))
     $.ui.log('Short message on Opus. /cheap to switch.')
     return result

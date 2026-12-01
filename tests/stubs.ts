@@ -3,7 +3,9 @@
 // sets up exactly the session it needs. In a test, hooks registered with the
 // test's own `on` sit beneath the mod, where Claude Code would be.
 import type { On } from 'claude-code'
-import { mock } from 'claude-code/testing'
+import { mock, test } from 'claude-code/testing'
+
+import { CONFIG } from '../hooks/config.ts'
 
 export type FakeSession = {
   model?: string
@@ -55,27 +57,6 @@ export function answerAsk(on: On, label: string | null): string[] {
   return asked
 }
 
-// Fake file system: `$.fs.stat` and `$.fs.list` answer from this table.
-export type FakeFile = { size: number; mtimeMs?: number }
-export function fakeFiles(on: On, files: Record<string, FakeFile>, dirs: Record<string, string[]> = {}) {
-  on('fs.stat', ($, e) => {
-    const f = files[e.path]
-    if (f) return { value: { kind: 'file' as const, size: f.size, mtimeMs: f.mtimeMs ?? 1, isLink: false } }
-    if (dirs[e.path]) return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
-    return { deny: 'ENOENT' }
-  })
-  on('fs.list', ($, e) => {
-    const names = dirs[e.path ?? ''] ?? []
-    return {
-      value: names.map(name => {
-        const full = e.path + '/' + name
-        const isDir = dirs[full] !== undefined
-        return { name, kind: isDir ? ('dir' as const) : ('file' as const), size: 1, mtimeMs: 1, isLink: false }
-      }),
-    }
-  })
-}
-
 // A model request that answers at once with this usage, for `turn.step`.
 export type FakeUsage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
 export function fakeModel(on: On, usage: FakeUsage = {}, seen: string[] = []) {
@@ -102,4 +83,34 @@ export function fakeModel(on: On, usage: FakeUsage = {}, seen: string[] = []) {
 // Runs a slash command the way you typing `/name args` at the prompt does.
 export function typeCommand($: any, command: string, args = '') {
   return $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } })
+}
+
+// Agent definition files: `$.fs.exists`, `list` and `read` answer from this
+// table of path → text, and HOME is /home/me.
+export function fakeAgentFiles(on: On, files: Record<string, string> = {}) {
+  mock.env(on, { HOME: '/home/me' })
+  const paths = Object.keys(files)
+  const isDir = (path: string) => paths.some(p => p.startsWith(path + '/'))
+  on('fs.exists', ($, e) => ({ value: files[e.path] !== undefined || isDir(e.path) }))
+  on('fs.read', ($, e) => {
+    const text = files[e.path]
+    return text === undefined ? { deny: 'ENOENT' } : { value: text }
+  })
+  on('fs.list', ($, e) => {
+    const names = new Set(paths.filter(p => p.startsWith(e.path + '/')).map(p => p.slice(e.path!.length + 1).split('/')[0]!))
+    return {
+      value: [...names].map(name => {
+        const kind = isDir(e.path + '/' + name) ? ('dir' as const) : ('file' as const)
+        return { name, kind, size: 1, mtimeMs: 1, isLink: false }
+      }),
+    }
+  })
+}
+
+// `test` for a feature's hooks. With that feature switched off in config.ts
+// there is nothing to run, so the test says it was skipped and passes.
+export function featureTest(feature: keyof typeof CONFIG.features): typeof test {
+  if (CONFIG.features[feature]) return test
+  const skipped = (name: string) => test(`${name} [skipped: ${feature} is off in config.ts]`, () => {})
+  return skipped as unknown as typeof test
 }

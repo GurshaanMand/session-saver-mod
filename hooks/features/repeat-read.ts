@@ -9,6 +9,8 @@
 //
 // A read of a slice (`offset`/`limit`) counts separately from a whole-file
 // read and from other slices: reading a long file in parts is fine.
+// So do reads by different subagents: each has its own context, so the first
+// read in each is needed.
 //
 // Event used: tool.call on Read. The hook lets the read run first
 // (`await next(e)`) and only counts reads that succeeded.
@@ -16,11 +18,11 @@
 import type { On } from 'claude-code'
 
 import { CONFIG } from '../config.ts'
-import { absolute } from './big-file.ts'
+import { absolute } from '../lib/paths.ts'
 
 type Seen = { count: number; size: number; mtimeMs: number }
 
-// One entry per file (and slice). A plain variable: a hot reload of the mod
+// One entry per agent, file and slice. A plain variable: a hot reload of the mod
 // starts the counts over.
 const reads = new Map<string, Seen>()
 
@@ -49,7 +51,7 @@ export function registerRepeatRead(on: On) {
     }
 
     const slice = e.offset !== undefined || e.limit !== undefined ? ` (lines from ${e.offset ?? 1}, ${e.limit ?? 'all'})` : ''
-    const count = recordRead(path + slice, stat.size, stat.mtimeMs)
+    const count = recordRead(`${e.agentId ?? 'main'} ${path}${slice}`, stat.size, stat.mtimeMs)
     if (count >= CONFIG.repeatRead.threshold) {
       $.ui.log(`${path}${slice} has been read ${count} times and hasn't changed since the last read.`)
     }

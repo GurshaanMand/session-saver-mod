@@ -10,7 +10,8 @@
 //                            at a smaller part instead
 //
 // Nobody to ask (claude -p) → a dim line is logged and the call goes ahead.
-// A read with `offset` or `limit` (a slice of the file) is never asked about.
+// A read with `offset` or `limit` (a slice of the file) is never asked about, nor
+// is an image or a PDF: their size in bytes says little about their tokens.
 // If this check itself fails for any reason, the call goes ahead: the mod
 // warns, it doesn't stand in your way.
 //
@@ -21,13 +22,19 @@ import type { EngineInterface, On } from 'claude-code'
 
 import { CONFIG } from '../config.ts'
 import { formatBytes, formatTokens } from '../lib/format.ts'
+import { absolute } from '../lib/paths.ts'
 
 // Paths you already said yes to this session. A plain variable: a hot reload
 // of the mod forgets them, which only means being asked once more.
 const approved = new Set<string>()
 
-// Folder sizes already counted, so the same folder isn't walked twice.
-const dirCounts = new Map<string, number>()
+// Folder sizes counted lately, so a run of searches doesn't walk a folder each
+// time. They expire, because folders grow and shrink.
+const dirCounts = new Map<string, { count: number; at: number }>()
+const COUNT_LASTS_MS = 5 * 60_000
+
+// Files Claude reads as pictures or pages rather than text.
+const NOT_TEXT = /\.(png|jpe?g|gif|webp|pdf)$/i
 
 export function registerBigFile(on: On) {
   if (!CONFIG.features.bigFileWarning) return
@@ -38,7 +45,7 @@ export function registerBigFile(on: On) {
     if (e.tool === 'Read') {
       if (e.offset !== undefined || e.limit !== undefined) return next(e)
       const path = absolute(cwd, e.file_path)
-      if (approved.has(path)) return next(e)
+      if (NOT_TEXT.test(path) || approved.has(path)) return next(e)
 
       const stat = await statOrNull($, path)
       if (stat === null || stat.kind !== 'file' || stat.size <= CONFIG.bigFile.maxFileKB * 1024) return next(e)
@@ -66,9 +73,13 @@ export function registerBigFile(on: On) {
       if (stat === null || stat.kind !== 'dir') return next(e)
 
       const limit = CONFIG.bigFile.maxDirEntries
-      const count = dirCounts.get(path) ?? (await countFiles($, path, limit))
-      dirCounts.set(path, count)
-      if (count <= limit) return next(e)
+      const now = await $.clock.now()
+      let counted = dirCounts.get(path)
+      if (counted === undefined || now - counted.at >= COUNT_LASTS_MS) {
+        counted = { count: await countFiles($, path, limit), at: now }
+        dirCounts.set(path, counted)
+      }
+      if (counted.count <= limit) return next(e)
 
       const what = `${path} holds more than ${limit.toLocaleString('en-US')} files, so the results could be very long`
       const verb = e.tool === 'Glob' ? 'list files in' : 'search'
@@ -133,10 +144,4 @@ async function statOrNull($: EngineInterface, path: string) {
   } catch {
     return null // the path doesn't exist: let the tool report that itself
   }
-}
-
-// Turns a path relative to the session's folder into an absolute one.
-export function absolute(cwd: string, path: string): string {
-  if (path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) return path
-  return cwd.replace(/\/$/, '') + '/' + path.replace(/^\.\//, '')
 }
